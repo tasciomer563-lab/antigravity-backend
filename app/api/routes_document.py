@@ -11,6 +11,7 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Literal, Optional
+from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
@@ -309,6 +310,44 @@ def _build_cover_page_pdf_bytes(cover: CoverPageSpec) -> bytes:
     c.showPage()
     c.save()
     return buf.getvalue()
+
+
+OFFICE_EXTS = ("docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "pptx", "ppt", "odp")
+
+
+def _office_to_pdf(raw_bytes: bytes, ext: str) -> Optional[bytes]:
+    """LibreOffice ile bicimi (renk, yazi tipi, tablo) koruyarak PDF uretir; kurulu degilse veya hata olursa None."""
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        return None
+    with tempfile.TemporaryDirectory(prefix="office_") as tmp:
+        src = os.path.join(tmp, f"input.{ext}")
+        with open(src, "wb") as fh:
+            fh.write(raw_bytes)
+        profile = Path(tmp, "profile").as_uri()
+        try:
+            subprocess.run(
+                [soffice, f"-env:UserInstallation={profile}", "--headless", "--convert-to", "pdf", "--outdir", tmp, src],
+                check=True,
+                timeout=120,
+                capture_output=True,
+            )
+            with open(os.path.join(tmp, "input.pdf"), "rb") as fh:
+                return fh.read()
+        except Exception as exc:
+            print(f"[LibreOffice] Donusturme uyarisi: {exc}")
+            return None
+
+
+def _prefer_office_pdf(items: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
+    """PDF hedefinde Office dosyalarini once LibreOffice ile PDF'e cevirir (olmazsa eski metin yolu kullanilir)."""
+    result: list[tuple[str, bytes]] = []
+    for name, data in items:
+        stem, ext = os.path.splitext(name)
+        ext = ext.lstrip(".").lower()
+        pdf = _office_to_pdf(data, ext) if ext in OFFICE_EXTS else None
+        result.append((f"{stem}.pdf", pdf) if pdf else (name, data))
+    return result
 
 
 def _parse_input_files(
@@ -873,6 +912,8 @@ async def convert_universal_document(
     )
 
     try:
+        if fmt == "pdf":
+            input_items = await asyncio.to_thread(_prefer_office_pdf, input_items)
         parsed = await asyncio.to_thread(
             _parse_input_files, input_items, 1240, page_range
         )
