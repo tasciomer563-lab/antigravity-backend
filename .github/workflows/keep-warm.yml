@@ -1,0 +1,12 @@
+name: keep-warm
+# Render ucretsiz plani 15 dk bosta kalinca uyur; ilk donusum ~50 sn bekler.
+# TR saatiyle 07:00-01:00 arasi 10 dakikada bir /health cagrilir (aylik ~570 saat < 750).
+on:
+  schedule:
+    - cron: "*/10 4-22 * * *"
+  workflow_dispatch:
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -fsS --retry 3 --max-time 90 https://antigravity-backend-qela.onrender.com/health
