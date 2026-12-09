@@ -7,12 +7,15 @@ from app.api.routes_any import router as any_router
 from app.api.routes_tools import router as tools_router
 from app.api.routes_media import router as media_router
 from app.api.routes_audio import router as audio_router
+from app.core.limits import limit_heavy, queue_status
 
 app = FastAPI(
     title="Öğrenci & Üretkenlik Asistanı API",
     description="VisionKit PDF/Word, yt-dlp Medya/MP3/Kapak, FFmpeg Video Küçültücü ve Whisper AI Sesli Ders/Toplantı Servisi",
     version="2.5.0",
 )
+
+app.middleware("http")(limit_heavy)  # CORS'tan once eklenir, boylece CORS disarida kalir
 
 app.add_middleware(
     CORSMiddleware,
@@ -53,6 +56,7 @@ async def health_check():
         "deno": bool(shutil.which("deno")),
         "node": bool(shutil.which("node")),
         "ffmpeg": bool(shutil.which("ffmpeg")),
+        "queue": queue_status(),
     }
 
 

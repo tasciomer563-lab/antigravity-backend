@@ -112,6 +112,36 @@ def image_shrink(data: bytes, name: str, max_w: int, quality: int, fmt: str) -> 
     return _save_image(img, dst, quality), dst
 
 
+def image_resize(data: bytes, name: str, w: int, h: int, mode: str, fmt: str) -> tuple[bytes, str]:
+    """sigdir: oran korunur, kutuya sigar | kirp: tam olcu, ortadan kirpar | uzat: tam olcu, oran bozulur."""
+    from PIL import Image, ImageOps
+    img = _open_image(data)
+    if getattr(img, "is_animated", False):
+        img.seek(0)
+    img = ImageOps.exif_transpose(img)
+    w, h = max(0, min(w, 8000)), max(0, min(h, 8000))
+    if not w and not h:
+        raise ConvertError("Genişlik veya yükseklik girin.")
+    if not w:
+        w = max(1, round(img.width * h / img.height))
+    if not h:
+        h = max(1, round(img.height * w / img.width))
+    if mode == "kirp":
+        img = ImageOps.fit(img, (w, h), method=Image.LANCZOS)
+    elif mode == "uzat":
+        img = img.resize((w, h), Image.LANCZOS)
+    else:
+        r = min(w / img.width, h / img.height)
+        img = img.resize((max(1, round(img.width * r)), max(1, round(img.height * r))), Image.LANCZOS)
+    dst = fmt or _ext(name)
+    if dst not in ("jpg", "png", "webp", "avif"):
+        dst = "jpg"
+    if dst == "png":
+        buf = io.BytesIO(); img.save(buf, "PNG", optimize=True)
+        return buf.getvalue(), "png"
+    return _save_image(img, dst, 92), dst
+
+
 def video_compress(data: bytes, name: str, level: str) -> bytes:
     crf, h = {"az": (26, 1080), "orta": (30, 720), "cok": (34, 480)}.get(level, (30, 720))
     ff = shutil.which("ffmpeg")
@@ -376,7 +406,7 @@ async def _read(files: List[UploadFile]) -> list[tuple[str, bytes]]:
 
 PDF_TOOLS = {"pdf-kucult", "pdf-bol", "pdf-dondur", "pdf-sayfa-sil", "pdf-sayfa-numarasi", "pdf-filigran",
              "pdf-sifrele", "pdf-sifre-kaldir", "pdf-resim-ayikla"}
-ALL_TOOLS = PDF_TOOLS | {"pdf-birlestir", "resim-kucult", "video-sikistir", "video-kes", "ses-kes", "videodan-sesi-kaldir", "qr-kod"}
+ALL_TOOLS = PDF_TOOLS | {"pdf-birlestir", "resim-kucult", "resim-boyutlandir", "video-sikistir", "video-kes", "ses-kes", "videodan-sesi-kaldir", "qr-kod"}
 
 
 @router.post("/{tool}")
@@ -386,6 +416,8 @@ async def run_tool(
     level: str = Form("orta"),
     pages: str = Form(""),
     width: int = Form(0),
+    height: int = Form(0),
+    mode: str = Form("sigdir"),
     quality: int = Form(75),
     fmt: str = Form(""),
     angle: int = Form(90),
@@ -438,6 +470,9 @@ async def run_tool(
         if tool == "resim-kucult":
             out, ext = await asyncio.to_thread(image_shrink, data, name, max(0, min(width, 8000)), max(20, min(quality, 95)), fmt)
             return _respond(out, stem + "_kucuk", ext, size)
+        if tool == "resim-boyutlandir":
+            out, ext = await asyncio.to_thread(image_resize, data, name, width, height, mode, fmt)
+            return _respond(out, stem + f"_{width or 'x'}x{height or 'x'}", ext, size)
         if tool == "video-sikistir":
             return _respond(await asyncio.to_thread(video_compress, data, name, level), stem + "_kucuk", "mp4", size)
         if tool in ("video-kes", "ses-kes"):

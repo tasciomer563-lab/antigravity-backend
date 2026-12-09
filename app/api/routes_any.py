@@ -9,6 +9,8 @@ import zipfile
 from pathlib import Path
 from urllib.parse import quote
 
+from typing import List
+
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 
@@ -291,3 +293,48 @@ async def convert(file: UploadFile = File(...), to: str = Form(...)):
             "Access-Control-Expose-Headers": "Content-Disposition",
         },
     )
+
+
+@router.post("/batch")
+async def convert_batch(files: List[UploadFile] = File(...), to: str = Form(...)):
+    """Birden cok dosyayi ayni bicime cevirip tek ZIP olarak dondurur."""
+    if len(files) > 30:
+        raise HTTPException(400, "Tek seferde en fazla 30 dosya çevrilebilir.")
+    items, total = [], 0
+    for f in files:
+        d = await f.read()
+        total += len(d)
+        if total > MAX_BYTES:
+            raise HTTPException(413, "Dosyaların toplamı en fazla 60 MB olabilir.")
+        if d:
+            items.append((f.filename or "dosya", d))
+    if not items:
+        raise HTTPException(400, "Dosya seçilmedi.")
+    dst = INPUT_ALIASES.get(to.lower().strip(". "), to.lower().strip(". "))
+
+    def work():
+        buf, errors, used, ok = io.BytesIO(), [], set(), 0
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, data in items:
+                try:
+                    out, ext = convert_bytes(data, name, dst)
+                except ConvertError as exc:
+                    errors.append(f"{name}: {exc}"); continue
+                except Exception as exc:
+                    errors.append(f"{name}: dönüştürülemedi ({type(exc).__name__})"); continue
+                stem = os.path.splitext(os.path.basename(name))[0] or "dosya"
+                fname, i = f"{stem}.{ext}", 2
+                while fname in used:
+                    fname, i = f"{stem}_{i}.{ext}", i + 1
+                used.add(fname); z.writestr(fname, out); ok += 1
+            if errors:
+                z.writestr("HATALAR.txt", chr(10).join(errors))
+        return buf.getvalue(), ok, errors
+
+    out, ok, errors = await asyncio.to_thread(work)
+    if not ok:
+        raise HTTPException(422, "Hiçbir dosya çevrilemedi. " + (errors[0] if errors else ""))
+    return Response(content=out, media_type="application/zip", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote('donusturulenler_' + dst + '.zip')}",
+        "X-Converted": str(ok), "X-Failed": str(len(errors)),
+        "Access-Control-Expose-Headers": "Content-Disposition, X-Converted, X-Failed"})
