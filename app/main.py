@@ -8,6 +8,8 @@ from app.api.routes_tools import router as tools_router
 from app.api.routes_media import router as media_router
 from app.api.routes_audio import router as audio_router
 from app.core.limits import limit_heavy, queue_status
+from app.core import stats
+from fastapi import Body
 
 app = FastAPI(
     title="Öğrenci & Üretkenlik Asistanı API",
@@ -39,6 +41,17 @@ app.include_router(any_router, prefix="/api/convert", tags=["Universal Converter
 app.include_router(tools_router, prefix="/api/tools", tags=["Tools"])
 app.include_router(media_router, prefix="/api/media", tags=["Media Downloader"])
 app.include_router(audio_router, prefix="/api/audio", tags=["Whisper Audio Assistant"])
+
+
+@app.post("/api/report")
+async def report(data: dict = Body(...)):
+    stats.add_report(data if isinstance(data, dict) else {})
+    return {"ok": True}
+
+
+@app.get("/api/stats")
+async def get_stats():
+    return stats.summary()
 
 
 @app.get("/health")

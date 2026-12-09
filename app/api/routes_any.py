@@ -14,6 +14,7 @@ from typing import List
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 
+from app.core import stats
 from app.core.formats import CATEGORY_NAMES, FORMATS, INPUT_ALIASES, targets_for
 
 router = APIRouter()
@@ -277,12 +278,16 @@ async def convert(file: UploadFile = File(...), to: str = Form(...)):
         raise HTTPException(413, "Dosya en fazla 60 MB olabilir.")
     dst = INPUT_ALIASES.get(to.lower().strip(". "), to.lower().strip(". "))
     name = file.filename or "dosya"
+    key = f"{os.path.splitext(name)[1].lstrip('.').lower()}->{dst}"
     try:
         out, ext = await asyncio.to_thread(convert_bytes, data, name, dst)
     except ConvertError as exc:
+        stats.record(key, False, str(exc))
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
+        stats.record(key, False, type(exc).__name__)
         raise HTTPException(422, f"Dönüştürme başarısız: {type(exc).__name__}") from exc
+    stats.record(key, True)
     stem = os.path.splitext(os.path.basename(name))[0] or "donusturuldu"
     fname = f"{stem}.{ext}"
     return Response(
@@ -332,6 +337,7 @@ async def convert_batch(files: List[UploadFile] = File(...), to: str = Form(...)
         return buf.getvalue(), ok, errors
 
     out, ok, errors = await asyncio.to_thread(work)
+    stats.record(f"toplu->{dst}", ok > 0, errors[0] if errors else "")
     if not ok:
         raise HTTPException(422, "Hiçbir dosya çevrilemedi. " + (errors[0] if errors else ""))
     return Response(content=out, media_type="application/zip", headers={

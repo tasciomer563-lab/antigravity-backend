@@ -51,7 +51,11 @@ async def limit_heavy(request: Request, call_next):
     finally:
         _waiting -= 1
     try:
-        return await call_next(request)
+        resp = await call_next(request)
+        if request.url.path.startswith("/api/tools/"):
+            from app.core import stats
+            stats.record("arac:" + request.url.path.rsplit("/", 1)[-1], resp.status_code < 400, f"HTTP {resp.status_code}")
+        return resp
     finally:
         _sem.release()
 
