@@ -22,3 +22,4 @@ imageio-ffmpeg>=0.5.1
 pymupdf
 markdown>=3.5
 pillow-avif-plugin>=1.4
+segno>=1.6

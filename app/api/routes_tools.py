@@ -133,6 +133,220 @@ def video_compress(data: bytes, name: str, level: str) -> bytes:
         return Path(out).read_bytes()
 
 
+# ---------------- Ek PDF araclari ----------------
+def _font_file() -> str | None:
+    for f in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+              "C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/arial.ttf"):
+        if os.path.exists(f):
+            return f
+    return None
+
+
+def _open_pdf(data: bytes, password: str = ""):
+    import pymupdf
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    if doc.needs_pass:
+        if not password or not doc.authenticate(password):
+            doc.close()
+            raise ConvertError("Bu PDF şifreli. Doğru şifreyi girin.")
+    return doc
+
+
+def pdf_rotate(data: bytes, angle: int, spec: str) -> bytes:
+    doc = _open_pdf(data)
+    try:
+        targets = _parse_pages(spec, doc.page_count) if spec.strip() else range(doc.page_count)
+        for i in targets:
+            pg = doc[i]
+            pg.set_rotation((pg.rotation + angle) % 360)
+        return doc.tobytes(garbage=3, deflate=True)
+    finally:
+        doc.close()
+
+
+def pdf_delete_pages(data: bytes, spec: str) -> bytes:
+    if not spec.strip():
+        raise ConvertError("Silinecek sayfaları yazın. Örnek: 2,5-7")
+    doc = _open_pdf(data)
+    try:
+        rm = _parse_pages(spec, doc.page_count)
+        if len(rm) >= doc.page_count:
+            raise ConvertError("Tüm sayfalar silinemez; en az bir sayfa kalmalı.")
+        doc.delete_pages(sorted(rm))
+        return doc.tobytes(garbage=3, deflate=True)
+    finally:
+        doc.close()
+
+
+def pdf_page_numbers(data: bytes, position: str, start: int) -> bytes:
+    import pymupdf
+    doc = _open_pdf(data)
+    ff = _font_file()
+    try:
+        total = doc.page_count
+        for i, pg in enumerate(doc):
+            r = pg.rect
+            text = f"{i + start}"
+            if position == "alt-sag":
+                box = pymupdf.Rect(r.x1 - 120, r.y1 - 40, r.x1 - 30, r.y1 - 18); align = 2
+            elif position == "ust-sag":
+                box = pymupdf.Rect(r.x1 - 120, 18, r.x1 - 30, 40); align = 2
+            else:
+                box = pymupdf.Rect(r.x0, r.y1 - 40, r.x1, r.y1 - 18); align = 1
+            kw = {"fontfile": ff, "fontname": "numf"} if ff else {"fontname": "helv"}
+            pg.insert_textbox(box, text, fontsize=11, align=align, color=(0.2, 0.2, 0.2), **kw)
+        try:
+            doc.subset_fonts()
+        except Exception:
+            pass
+        return doc.tobytes(garbage=3, deflate=True)
+    finally:
+        doc.close()
+
+
+def pdf_watermark(data: bytes, text: str, opacity: float) -> bytes:
+    import pymupdf
+    text = (text or "").strip()[:60]
+    if not text:
+        raise ConvertError("Filigran yazısını girin.")
+    doc = _open_pdf(data)
+    ff = _font_file()
+    try:
+        for pg in doc:
+            r = pg.rect
+            size = max(24, min(90, int(min(r.width, r.height) / max(4, len(text)) * 1.6)))
+            center = pymupdf.Point(r.width / 2, r.height / 2)
+            tl = pymupdf.TextWriter(r, opacity=opacity, color=(0.55, 0.55, 0.55))
+            font = pymupdf.Font(fontfile=ff) if ff else pymupdf.Font("helv")
+            w = font.text_length(text, fontsize=size)
+            tl.append(pymupdf.Point(center.x - w / 2, center.y + size / 3), text, font=font, fontsize=size)
+            tl.write_text(pg, morph=(center, pymupdf.Matrix(35)))
+        try:
+            doc.subset_fonts()
+        except Exception:
+            pass
+        return doc.tobytes(garbage=3, deflate=True)
+    finally:
+        doc.close()
+
+
+def pdf_protect(data: bytes, password: str) -> bytes:
+    import pymupdf
+    if len(password) < 4:
+        raise ConvertError("Şifre en az 4 karakter olmalı.")
+    doc = _open_pdf(data)
+    try:
+        perm = pymupdf.PDF_PERM_PRINT | pymupdf.PDF_PERM_COPY | pymupdf.PDF_PERM_ACCESSIBILITY
+        return doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw=password, owner_pw=password + "_o", permissions=perm, garbage=3, deflate=True)
+    finally:
+        doc.close()
+
+
+def pdf_unlock(data: bytes, password: str) -> bytes:
+    import pymupdf
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    try:
+        if not doc.is_encrypted and not doc.needs_pass:
+            raise ConvertError("Bu PDF zaten şifresiz.")
+        if doc.needs_pass and not doc.authenticate(password):
+            raise ConvertError("Şifre yanlış. Bu araç yalnızca şifresini bildiğiniz PDF'ler içindir.")
+        return doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_NONE, garbage=3, deflate=True)
+    finally:
+        doc.close()
+
+
+def pdf_extract_images(data: bytes) -> tuple[bytes, str]:
+    doc = _open_pdf(data)
+    buf = io.BytesIO(); n = 0; seen = set()
+    try:
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for pno, pg in enumerate(doc, 1):
+                for img in pg.get_images(full=True):
+                    xref = img[0]
+                    if xref in seen:
+                        continue
+                    seen.add(xref)
+                    info = doc.extract_image(xref)
+                    if not info or info.get("width", 0) < 32:
+                        continue
+                    n += 1
+                    zf.writestr(f"sayfa{pno:03d}_resim{n:03d}.{info.get('ext', 'png')}", info["image"])
+    finally:
+        doc.close()
+    if not n:
+        raise ConvertError("Bu PDF'te çıkarılabilecek resim bulunamadı.")
+    return buf.getvalue(), "zip"
+
+
+# ---------------- Ses / video kesme ----------------
+def _ts(v: str) -> str:
+    v = (v or "").strip()
+    if not v:
+        return ""
+    if not re.fullmatch(r"\d{1,2}(:\d{1,2}){0,2}(\.\d+)?", v):
+        raise ConvertError(f"Zaman biçimi anlaşılmadı: '{v}'. Örnek: 1:30 veya 0:01:30")
+    return v
+
+
+def media_cut(data: bytes, name: str, start: str, end: str, mute: bool = False) -> tuple[bytes, str]:
+    ext = _ext(name) or "mp4"
+    audio_only = ext in ("mp3", "wav", "m4a", "aac", "ogg", "flac", "opus", "wma")
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        raise ConvertError("Sunucuda ffmpeg yok.")
+    out_ext = ext if ext in ("mp3", "wav", "m4a", "ogg", "flac", "mp4", "webm", "mov", "mkv") else ("mp3" if audio_only else "mp4")
+    with tempfile.TemporaryDirectory(prefix="cut_") as tmp:
+        inp = os.path.join(tmp, f"in.{ext}"); out = os.path.join(tmp, f"out.{out_ext}")
+        Path(inp).write_bytes(data)
+        cmd = [ff, "-y", "-hide_banner", "-loglevel", "error"]
+        s, e = _ts(start), _ts(end)
+        if s:
+            cmd += ["-ss", s]
+        cmd += ["-i", inp]
+        if e:
+            # -ss girisin onundeyken -to, kesilmis zamana gore calisir; sureye cevir
+            def sec(t):
+                parts = [float(x) for x in t.split(":")]
+                v = 0.0
+                for p in parts:
+                    v = v * 60 + p
+                return v
+            dur = sec(e) - (sec(s) if s else 0)
+            if dur <= 0:
+                raise ConvertError("Bitiş zamanı başlangıçtan sonra olmalı.")
+            cmd += ["-t", f"{dur:.3f}"]
+        if mute:
+            cmd += ["-an", "-c:v", "copy"]
+        elif audio_only:
+            pass
+        else:
+            cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac"] if out_ext in ("mp4", "mov", "mkv") else []
+        cmd.append(out)
+        try:
+            subprocess.run(cmd, check=True, timeout=900, capture_output=True)
+        except subprocess.CalledProcessError as exc:
+            raise ConvertError("Dosya işlenemedi.") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise ConvertError("İşlem çok uzun sürdü.") from exc
+        return Path(out).read_bytes(), out_ext
+
+
+def qr_code(text: str, fmt: str) -> tuple[bytes, str]:
+    import segno
+    text = (text or "").strip()
+    if not text:
+        raise ConvertError("QR koda dönüştürülecek metni veya bağlantıyı yazın.")
+    if len(text) > 1500:
+        raise ConvertError("Metin çok uzun (en fazla 1500 karakter).")
+    qr = segno.make(text, error="m")
+    buf = io.BytesIO()
+    if fmt == "svg":
+        qr.save(buf, kind="svg", scale=10, border=2)
+        return buf.getvalue(), "svg"
+    qr.save(buf, kind="png", scale=12, border=2)
+    return buf.getvalue(), "png"
+
+
 def _respond(out: bytes, stem: str, ext: str, original: int) -> Response:
     fname = f"{stem}.{ext}"
     return Response(content=out, media_type=MIME.get(ext, "application/octet-stream"), headers={
@@ -156,40 +370,80 @@ async def _read(files: List[UploadFile]) -> list[tuple[str, bytes]]:
     return items
 
 
+PDF_TOOLS = {"pdf-kucult", "pdf-bol", "pdf-dondur", "pdf-sayfa-sil", "pdf-sayfa-numarasi", "pdf-filigran",
+             "pdf-sifrele", "pdf-sifre-kaldir", "pdf-resim-ayikla"}
+ALL_TOOLS = PDF_TOOLS | {"pdf-birlestir", "resim-kucult", "video-sikistir", "video-kes", "ses-kes", "videodan-sesi-kaldir", "qr-kod"}
+
+
 @router.post("/{tool}")
 async def run_tool(
     tool: str,
-    files: List[UploadFile] = File(...),
+    files: List[UploadFile] = File(None),
     level: str = Form("orta"),
     pages: str = Form(""),
     width: int = Form(0),
     quality: int = Form(75),
     fmt: str = Form(""),
+    angle: int = Form(90),
+    position: str = Form("alt-orta"),
+    start: str = Form(""),
+    end: str = Form(""),
+    text: str = Form(""),
+    opacity: float = Form(0.25),
+    password: str = Form(""),
 ):
-    if tool not in ("pdf-kucult", "pdf-bol", "pdf-birlestir", "resim-kucult", "video-sikistir"):
+    if tool not in ALL_TOOLS:
         raise HTTPException(404, "Böyle bir araç yok.")
-    items = await _read(files)
-    name, data = items[0]
-    size = sum(len(d) for _, d in items)
-    stem = os.path.splitext(os.path.basename(name))[0] or "dosya"
     try:
-        if tool in ("pdf-kucult", "pdf-bol") and _ext(name) != "pdf":
+        if tool == "qr-kod":
+            out, ext = await asyncio.to_thread(qr_code, text, fmt)
+            return _respond(out, "qr_kod", ext, 0)
+        items = await _read(files or [])
+        name, data = items[0]
+        size = sum(len(d) for _, d in items)
+        stem = os.path.splitext(os.path.basename(name))[0] or "dosya"
+        if tool in PDF_TOOLS and _ext(name) != "pdf":
             raise ConvertError("Lütfen bir PDF dosyası seçin.")
         if tool == "pdf-kucult":
-            out = await asyncio.to_thread(pdf_compress, data, level)
-            return _respond(out, stem + "_kucuk", "pdf", size)
+            return _respond(await asyncio.to_thread(pdf_compress, data, level), stem + "_kucuk", "pdf", size)
         if tool == "pdf-bol":
             out, ext = await asyncio.to_thread(pdf_split, data, pages)
             return _respond(out, stem + ("_secilen" if ext == "pdf" else "_sayfalar"), ext, size)
         if tool == "pdf-birlestir":
-            out = await asyncio.to_thread(pdf_merge, items)
-            return _respond(out, "birlestirilmis", "pdf", size)
+            return _respond(await asyncio.to_thread(pdf_merge, items), "birlestirilmis", "pdf", size)
+        if tool == "pdf-dondur":
+            a = angle if angle in (90, 180, 270) else 90
+            return _respond(await asyncio.to_thread(pdf_rotate, data, a, pages), stem + "_dondurulmus", "pdf", size)
+        if tool == "pdf-sayfa-sil":
+            return _respond(await asyncio.to_thread(pdf_delete_pages, data, pages), stem + "_duzenlenmis", "pdf", size)
+        if tool == "pdf-sayfa-numarasi":
+            try:
+                st = int(start or 1)
+            except ValueError:
+                st = 1
+            return _respond(await asyncio.to_thread(pdf_page_numbers, data, position, max(0, st)), stem + "_numarali", "pdf", size)
+        if tool == "pdf-filigran":
+            return _respond(await asyncio.to_thread(pdf_watermark, data, text, max(0.05, min(opacity, 0.9))), stem + "_filigranli", "pdf", size)
+        if tool == "pdf-sifrele":
+            return _respond(await asyncio.to_thread(pdf_protect, data, password), stem + "_sifreli", "pdf", size)
+        if tool == "pdf-sifre-kaldir":
+            return _respond(await asyncio.to_thread(pdf_unlock, data, password), stem + "_sifresiz", "pdf", size)
+        if tool == "pdf-resim-ayikla":
+            out, ext = await asyncio.to_thread(pdf_extract_images, data)
+            return _respond(out, stem + "_resimler", ext, size)
         if tool == "resim-kucult":
             out, ext = await asyncio.to_thread(image_shrink, data, name, max(0, min(width, 8000)), max(20, min(quality, 95)), fmt)
             return _respond(out, stem + "_kucuk", ext, size)
-        out = await asyncio.to_thread(video_compress, data, name, level)
-        return _respond(out, stem + "_kucuk", "mp4", size)
+        if tool == "video-sikistir":
+            return _respond(await asyncio.to_thread(video_compress, data, name, level), stem + "_kucuk", "mp4", size)
+        if tool in ("video-kes", "ses-kes"):
+            out, ext = await asyncio.to_thread(media_cut, data, name, start, end)
+            return _respond(out, stem + "_kesit", ext, size)
+        out, ext = await asyncio.to_thread(media_cut, data, name, "", "", True)
+        return _respond(out, stem + "_sessiz", ext, size)
     except ConvertError as exc:
         raise HTTPException(422, str(exc)) from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(422, f"İşlem başarısız: {type(exc).__name__}") from exc
