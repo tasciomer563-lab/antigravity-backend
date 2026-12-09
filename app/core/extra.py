@@ -65,7 +65,10 @@ def _udf_par(par, text):
             st += f";margin-left:{float(ind):.0f}pt"
         except ValueError:
             pass
-    body = _udf_runs(par, text) or "&nbsp;"
+    body = _udf_runs(par, text)
+    while body.endswith("<br>") or body.endswith("<br></b>") or body.endswith("<br></span>"):
+        body = re.sub(r"<br>((?:</[a-z]+>)*)$", r"", body)
+    body = body or "&nbsp;"
     return f'<p style="{st}">{body}</p>'
 
 
