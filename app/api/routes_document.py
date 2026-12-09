@@ -103,6 +103,19 @@ MIME_TYPES: dict[str, str] = {
     "txt": "text/plain; charset=utf-8",
     "csv": "text/csv; charset=utf-8",
     "md": "text/markdown; charset=utf-8",
+    "odt": "application/vnd.oasis.opendocument.text",
+    "rtf": "application/rtf",
+    "html": "text/html; charset=utf-8",
+    "png": "image/png",
+    "jpg": "image/jpeg",
+}
+
+# Yalnizca LibreOffice / PyMuPDF yolundan uretilen ek hedef bicimler
+EXTRA_TARGETS = ("odt", "rtf", "html", "png", "jpg")
+LEGACY_TO_MODERN = {
+    "doc": "docx", "odt": "docx", "rtf": "docx",
+    "xls": "xlsx", "ods": "xlsx",
+    "ppt": "pptx", "odp": "pptx",
 }
 
 
@@ -348,6 +361,104 @@ def _prefer_office_pdf(items: list[tuple[str, bytes]]) -> list[tuple[str, bytes]
         pdf = _office_to_pdf(data, ext) if ext in OFFICE_EXTS else None
         result.append((f"{stem}.pdf", pdf) if pdf else (name, data))
     return result
+
+
+def _lo_convert(raw_bytes: bytes, src_ext: str, target_ext: str) -> Optional[bytes]:
+    """LibreOffice ile genel dosya donusumu (ornek: doc->docx, docx->odt). Kurulu degilse veya hata olursa None."""
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        return None
+    with tempfile.TemporaryDirectory(prefix="lo_") as tmp:
+        src = os.path.join(tmp, f"input.{src_ext}")
+        with open(src, "wb") as fh:
+            fh.write(raw_bytes)
+        profile = Path(tmp, "profile").as_uri()
+        try:
+            subprocess.run(
+                [soffice, f"-env:UserInstallation={profile}", "--headless", "--convert-to", target_ext, "--outdir", tmp, src],
+                check=True,
+                timeout=120,
+                capture_output=True,
+            )
+            with open(os.path.join(tmp, f"input.{target_ext}"), "rb") as fh:
+                return fh.read()
+        except Exception as exc:
+            print(f"[LibreOffice] {src_ext}->{target_ext} uyarisi: {exc}")
+            return None
+
+
+def _normalize_legacy_inputs(items: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
+    """Eski/acik Office bicimlerini (doc, xls, ppt, odt, ods, odp, rtf) modern bicime cevirir."""
+    result: list[tuple[str, bytes]] = []
+    for name, data in items:
+        stem, ext = os.path.splitext(name)
+        ext = ext.lstrip(".").lower()
+        modern = LEGACY_TO_MODERN.get(ext)
+        if modern:
+            out = _lo_convert(data, ext, modern)
+            if out is None:
+                raise RuntimeError(f".{ext} dosyalari sunucuda su an cevrilemiyor (LibreOffice gerekli).")
+            result.append((f"{stem}.{modern}", out))
+        else:
+            result.append((name, data))
+    return result
+
+
+def _render_pdf_to_images(pdf_bytes: bytes, img_fmt: str, quality: int) -> tuple[bytes, str, str]:
+    """PDF sayfalarini PNG/JPG'ye cevirir; tek sayfa ise gorsel, cok sayfa ise ZIP dondurur."""
+    import zipfile
+
+    import pymupdf
+
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        pages: list[bytes] = []
+        for page in doc:
+            pix = page.get_pixmap(dpi=150, alpha=False)
+            if img_fmt == "jpg":
+                pages.append(pix.tobytes("jpeg", jpg_quality=max(50, min(95, quality))))
+            else:
+                pages.append(pix.tobytes("png"))
+    finally:
+        doc.close()
+    mime = MIME_TYPES[img_fmt]
+    if len(pages) == 1:
+        return pages[0], img_fmt, mime
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for i, data in enumerate(pages, start=1):
+            zf.writestr(f"sayfa_{i:02d}.{img_fmt}", data)
+    return buf.getvalue(), "zip", "application/zip"
+
+
+def _convert_extra_target(
+    items: list[tuple[str, bytes]],
+    fmt: str,
+    quality: int,
+    cover: Optional["CoverPageSpec"],
+    page_range: str,
+) -> tuple[bytes, str, str]:
+    """ODT / RTF / HTML / PNG / JPG hedefleri."""
+    if fmt in ("png", "jpg"):
+        pdf_items = _prefer_office_pdf(items)
+        parsed = _parse_input_files(pdf_items, 1240, page_range)
+        pdf_bytes = _build_target_bytes(parsed, "pdf", quality, cover)
+        return _render_pdf_to_images(pdf_bytes, fmt, quality)
+
+    # odt / rtf / html
+    if len(items) == 1 and cover is None and not page_range:
+        name, data = items[0]
+        ext = os.path.splitext(name)[1].lstrip(".").lower()
+        if ext in OFFICE_EXTS:
+            out = _lo_convert(data, ext, fmt)
+            if out is not None:
+                return out, fmt, MIME_TYPES[fmt]
+    parsed = _parse_input_files(_normalize_legacy_inputs(items), 1240, page_range)
+    docx_bytes = _build_target_bytes(parsed, "docx", quality, cover)
+    out = _lo_convert(docx_bytes, "docx", fmt)
+    if out is None:
+        raise RuntimeError(f".{fmt} cikti uretilemedi (LibreOffice gerekli).")
+    return out, fmt, MIME_TYPES[fmt]
 
 
 def _parse_input_files(
@@ -912,18 +1023,26 @@ async def convert_universal_document(
     )
 
     try:
-        if fmt == "pdf":
-            input_items = await asyncio.to_thread(_prefer_office_pdf, input_items)
-        parsed = await asyncio.to_thread(
-            _parse_input_files, input_items, 1240, page_range
-        )
-        output_bytes = await asyncio.to_thread(
-            _build_target_bytes,
-            parsed,
-            fmt,  # type: ignore[arg-type]
-            quality,
-            cover_spec,
-        )
+        out_mime: Optional[str] = None
+        if fmt in EXTRA_TARGETS:
+            output_bytes, fmt, out_mime = await asyncio.to_thread(
+                _convert_extra_target, input_items, fmt, quality, cover_spec, page_range
+            )
+        else:
+            if fmt == "pdf":
+                input_items = await asyncio.to_thread(_prefer_office_pdf, input_items)
+            else:
+                input_items = await asyncio.to_thread(_normalize_legacy_inputs, input_items)
+            parsed = await asyncio.to_thread(
+                _parse_input_files, input_items, 1240, page_range
+            )
+            output_bytes = await asyncio.to_thread(
+                _build_target_bytes,
+                parsed,
+                fmt,  # type: ignore[arg-type]
+                quality,
+                cover_spec,
+            )
     except Exception as exc:
         raise HTTPException(
             status_code=422,
@@ -931,7 +1050,7 @@ async def convert_universal_document(
         ) from exc
 
     file_size_mb = round(len(output_bytes) / (1024 * 1024), 3)
-    mime_type = MIME_TYPES[fmt]
+    mime_type = out_mime or MIME_TYPES.get(fmt, "application/octet-stream")
 
     # 1. Supabase Storage ve document_history tablosuna kaydet (yapılandırılmışsa)
     cloud_info: Optional[dict] = None
