@@ -23,3 +23,4 @@ pymupdf
 markdown>=3.5
 pillow-avif-plugin>=1.4
 segno>=1.6
+sentry-sdk[fastapi]

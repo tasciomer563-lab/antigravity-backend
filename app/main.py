@@ -11,6 +11,14 @@ from app.core.limits import limit_heavy, queue_status
 from app.core import stats
 from fastapi import Body
 
+import os as _os
+if _os.getenv("SENTRY_DSN"):
+    try:
+        import sentry_sdk
+        sentry_sdk.init(dsn=_os.environ["SENTRY_DSN"], traces_sample_rate=0.0, send_default_pii=False)
+    except Exception:
+        pass
+
 app = FastAPI(
     title="Öğrenci & Üretkenlik Asistanı API",
     description="VisionKit PDF/Word, yt-dlp Medya/MP3/Kapak, FFmpeg Video Küçültücü ve Whisper AI Sesli Ders/Toplantı Servisi",
