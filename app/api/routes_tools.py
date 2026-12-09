@@ -130,7 +130,11 @@ def video_compress(data: bytes, name: str, level: str) -> bytes:
             raise ConvertError("Video çok uzun; daha kısa bir video deneyin.") from exc
         except subprocess.CalledProcessError as exc:
             raise ConvertError("Video sıkıştırılamadı.") from exc
-        return Path(out).read_bytes()
+        result = Path(out).read_bytes()
+        # Zaten iyi sikistirilmis MP4 buyuyebilir; o zaman orijinali geri ver.
+        if _ext(name) == "mp4" and len(result) >= len(data):
+            return data
+        return result
 
 
 # ---------------- Ek PDF araclari ----------------

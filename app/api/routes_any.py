@@ -231,6 +231,14 @@ def convert_bytes(data: bytes, name: str, dst: str) -> tuple[bytes, str]:
     if cat in ("ses", "video"):
         return _ffmpeg(data, src, dst), dst
     if src == "pdf":
+        try:
+            import fitz
+            with fitz.open(stream=data, filetype="pdf") as doc:
+                locked = doc.needs_pass
+        except Exception:
+            locked = False
+        if locked:
+            raise ConvertError("Bu PDF şifreli. Şifresini biliyorsanız önce PDF Şifre Kaldır aracıyla açın, sonra tekrar çevirin.")
         return _pdf_convert(data, dst, name)
     # belge / tablo / sunum
     if src == "md":
