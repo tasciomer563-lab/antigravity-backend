@@ -12,7 +12,9 @@ from typing import List
 from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
+
+from app.core import extra
 
 from app.api.routes_any import MIME, ConvertError, _open_image, _save_image
 
@@ -406,7 +408,8 @@ async def _read(files: List[UploadFile]) -> list[tuple[str, bytes]]:
 
 PDF_TOOLS = {"pdf-kucult", "pdf-bol", "pdf-dondur", "pdf-sayfa-sil", "pdf-sayfa-numarasi", "pdf-filigran",
              "pdf-sifrele", "pdf-sifre-kaldir", "pdf-resim-ayikla"}
-ALL_TOOLS = PDF_TOOLS | {"pdf-birlestir", "resim-kucult", "resim-boyutlandir", "video-sikistir", "video-kes", "ses-kes", "videodan-sesi-kaldir", "qr-kod"}
+PDF_TOOLS |= {"pdf-sayfa-sirala", "pdf-sayfa-cikar", "pdf-onizleme"}
+ALL_TOOLS = PDF_TOOLS | {"resimden-pdf", "exif-sil", "video-gif", "ses-yukselt", "video-dondur", "belge-karsilastir", "pdf-birlestir", "resim-kucult", "resim-boyutlandir", "video-sikistir", "video-kes", "ses-kes", "videodan-sesi-kaldir", "qr-kod"}
 
 
 @router.post("/{tool}")
@@ -427,6 +430,10 @@ async def run_tool(
     text: str = Form(""),
     opacity: float = Form(0.25),
     password: str = Form(""),
+    sayfa: str = Form("a4"),
+    orient: str = Form("otomatik"),
+    margin: str = Form("kucuk"),
+    fps: int = Form(10),
 ):
     if tool not in ALL_TOOLS:
         raise HTTPException(404, "Böyle bir araç yok.")
@@ -440,6 +447,32 @@ async def run_tool(
         stem = os.path.splitext(os.path.basename(name))[0] or "dosya"
         if tool in PDF_TOOLS and _ext(name) != "pdf":
             raise ConvertError("Lütfen bir PDF dosyası seçin.")
+        if tool == "pdf-onizleme":
+            return JSONResponse(await asyncio.to_thread(extra.pdf_thumbs, data))
+        if tool == "belge-karsilastir":
+            if len(items) < 2:
+                raise ConvertError("Karşılaştırmak için iki dosya seçin.")
+            from app.api.routes_any import _lo
+            return JSONResponse(await asyncio.to_thread(extra.compare_docs, items[0], items[1], _lo))
+        if tool == "pdf-sayfa-sirala":
+            return _respond(await asyncio.to_thread(extra.pdf_reorder, data, pages), stem + "_sirali", "pdf", size)
+        if tool == "pdf-sayfa-cikar":
+            if not pages.strip():
+                raise ConvertError("Almak istediğiniz sayfaları seçin veya yazın (örn. 2,5-7).")
+            out, ext = await asyncio.to_thread(pdf_split, data, pages)
+            return _respond(out, stem + "_secilen", ext, size)
+        if tool == "resimden-pdf":
+            return _respond(await asyncio.to_thread(extra.images_to_pdf, items, _open_image, sayfa, orient, margin), stem if len(items) == 1 else "resimler", "pdf", size)
+        if tool == "exif-sil":
+            out, ext = await asyncio.to_thread(extra.strip_exif, data, _ext(name), _open_image)
+            return _respond(out, stem + "_temiz", ext, size)
+        if tool == "video-gif":
+            return _respond(await asyncio.to_thread(extra.video_to_gif, data, _ext(name), start, end, width, fps), stem, "gif", size)
+        if tool == "ses-yukselt":
+            out, ext = await asyncio.to_thread(extra.audio_louder, data, _ext(name))
+            return _respond(out, stem + "_yuksek", ext, size)
+        if tool == "video-dondur":
+            return _respond(await asyncio.to_thread(extra.video_rotate, data, _ext(name), angle), stem + "_dondurulmus", "mp4", size)
         if tool == "pdf-kucult":
             return _respond(await asyncio.to_thread(pdf_compress, data, level), stem + "_kucuk", "pdf", size)
         if tool == "pdf-bol":

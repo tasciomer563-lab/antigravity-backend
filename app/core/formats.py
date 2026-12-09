@@ -3,6 +3,7 @@
 # kod: (ad, kategori, aciklama)
 FORMATS: dict[str, tuple[str, str, str]] = {
     # Belgeler
+    "udf": ("UDF (UYAP)", "belge", "UYAP Doküman Editörü'nün dilekçe ve mahkeme belgeleri için kullandığı biçim; yalnızca UYAP editörüyle açılır."),
     "pdf": ("PDF", "belge", "Adobe'nin geliştirdiği, her cihazda aynı görünen sabit düzenli belge biçimi."),
     "docx": ("Word (DOCX)", "belge", "Microsoft Word'ün 2007'den beri kullandığı düzenlenebilir belge biçimi."),
     "doc": ("Word 97-2003 (DOC)", "belge", "Microsoft Word'ün eski ikili belge biçimi."),
@@ -67,6 +68,8 @@ def targets_for(src: str) -> list[str]:
         out = ["docx", "odt", "rtf", "txt", "html", "md", "xlsx", "pptx", "jpg", "png", "webp", "epub"]
     elif src in ("txt", "md", "html"):
         out = _DOC_OUT + (["md"] if src != "md" else [])
+    elif src == "udf":
+        out = ["pdf", "docx", "odt", "rtf", "txt", "html"]
     elif src == "epub":
         out = []
     elif cat == "belge":

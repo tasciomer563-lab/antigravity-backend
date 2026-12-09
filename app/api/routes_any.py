@@ -162,6 +162,14 @@ def _pdf_to_images(data: bytes, dst: str) -> tuple[bytes, str]:
 def _pdf_convert(data: bytes, dst: str, name: str) -> tuple[bytes, str]:
     if dst in ("jpg", "png", "webp"):
         return _pdf_to_images(data, dst)
+    if dst in ("docx", "odt", "rtf", "txt", "md", "html"):
+        from app.core import extra
+        chars, n = extra.pdf_text_chars(data)
+        if n and chars < 40 * n:  # taranmis PDF: yazi yok -> OCR
+            page_html = extra.ocr_pdf_html(data)
+            if dst == "html":
+                return page_html, dst
+            return _lo(page_html, "html", "txt" if dst == "md" else dst), dst
     if dst == "txt":
         import pymupdf
         doc = pymupdf.open(stream=data, filetype="pdf")
@@ -244,6 +252,13 @@ def convert_bytes(data: bytes, name: str, dst: str) -> tuple[bytes, str]:
             raise ConvertError("Bu PDF şifreli. Şifresini biliyorsanız önce PDF Şifre Kaldır aracıyla açın, sonra tekrar çevirin.")
         return _pdf_convert(data, dst, name)
     # belge / tablo / sunum
+    from app.core import extra
+    if src == "udf":
+        data, src = extra.udf_to_html(data), "html"
+        if dst == "html":
+            return data, dst
+    if src == "xlsx" and dst == "pdf":
+        data = extra.xlsx_fit_width(data)
     if src == "md":
         try:
             import markdown
@@ -255,6 +270,10 @@ def convert_bytes(data: bytes, name: str, dst: str) -> tuple[bytes, str]:
             return data, dst
     if dst in ("jpg", "png"):
         return _pdf_to_images(_lo(data, src, "pdf"), dst)
+    if dst == "txt" and src == "html":
+        import re as _re, html as _h
+        t = _re.sub(r"</p>|<br>", chr(10), data.decode("utf-8", "ignore"))
+        return _h.unescape(_re.sub(r"<[^>]+>", "", t)).strip().encode("utf-8"), dst
     if dst == "md":
         txt = _lo(data, src, "txt")
         return txt, dst
