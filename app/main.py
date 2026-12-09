@@ -4,6 +4,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes_document import router as document_router
 from app.api.routes_any import router as any_router
+from app.api.routes_tools import router as tools_router
 from app.api.routes_media import router as media_router
 from app.api.routes_audio import router as audio_router
 
@@ -32,6 +33,7 @@ app.add_middleware(
 
 app.include_router(document_router, prefix="/api/document", tags=["Document Hub"])
 app.include_router(any_router, prefix="/api/convert", tags=["Universal Converter"])
+app.include_router(tools_router, prefix="/api/tools", tags=["Tools"])
 app.include_router(media_router, prefix="/api/media", tags=["Media Downloader"])
 app.include_router(audio_router, prefix="/api/audio", tags=["Whisper Audio Assistant"])
 
