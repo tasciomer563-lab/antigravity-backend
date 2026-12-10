@@ -8,6 +8,7 @@ from app.api.routes_tools import router as tools_router
 from app.api.routes_media import router as media_router
 from app.api.routes_audio import router as audio_router
 from app.core.limits import limit_heavy, queue_status
+from app.core.i18n import translate
 from app.core import stats
 from fastapi import Body
 
@@ -26,6 +27,7 @@ app = FastAPI(
 )
 
 app.middleware("http")(limit_heavy)  # CORS'tan once eklenir, boylece CORS disarida kalir
+app.middleware("http")(translate)  # ?lang=en ise hata mesajlari Ingilizce
 
 app.add_middleware(
     CORSMiddleware,
